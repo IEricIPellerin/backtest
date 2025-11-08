@@ -1,0 +1,1 @@
+=TEXTE((A1/86400)+DATE(1970,1,1),"aaaa-mm-jj") & "," & TEXTE((A1/86400)+DATE(1970,1,1),"hh:mm:ss") & "," & B1 & "," & ARRONDI(C1,0)
