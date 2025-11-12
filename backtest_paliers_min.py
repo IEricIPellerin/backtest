@@ -1,47 +1,19 @@
 from datetime import datetime
-from datetime import timedelta
-from collections import deque
+from parametres_backtest import (
+    max_jours, fichier, nb_jours_a_analyser, signal_achat_initial_pct,
+    montant_achat, palier_pct, max_paliers, pause_apres_stop_jours
+)
 
-# --- Paramètres globaux à personnaliser pour la paire ---
-max_jours = 4000               # Arrêt automatique après X jours (pour les tests)
-fichier = "PYTHUS_30mai2023_30juin2025.txt"
-nb_jours_a_analyser = 2     # Nombre de jours utilisés pour le calcul des rendements
-signal_achat_initial_pct = -4.0
-montant_achat = 50.0
-palier_pct = 5.0 
-max_paliers = 5
-pause_apres_stop_jours = 5
-
-# --- Variables de travail ---
-valeur_detenue_US = 0.0
-quantite_detenue = 0.0
-paire_detenue = False
-vente_apres_pct = 2
-prix_cible_vente = None
-date_achat = None
-prix_achat = None
-journal_trades = []         # liste de trades clôturés
-nb_achats = 0
-nb_ventes = 0
-FRAIS_KRAKEN = 0.4
-rendement_US = 0.0
-cout_achat_US = 0.0
-jours = deque(maxlen=nb_jours_a_analyser)  # Contient les tuples (date, ouverture, fermeture)
-date_analysee = None
-ouverture = fermeture = None
-compteur_nb_jours_analyses = 0
-prochain_palier_prix = None
-prix_moyen_pondere = None
-nb_paliers_effectues = 0
-fin_pause_achat = None
-nb_stop_loss = 0
-pertes_stop_loss = 0.0
-max_drawdown = 0.0
-valeur_max_cumulee = 0.0
-depenses_brutes_US = 0.0       # somme de TOUT ce que tu as dépensé (achats + frais achat)
-max_cout_achat_US = 0.0        # capital max immobilisé simultanément (coût de la position en cours, frais achat inclus)
-max_quantite_detenue = 0.0     # taille max de position (en unités)
-couts_trades_total = 0.0  # somme des coûts (frais achat inclus) de chaque trade clôturé
+from variable_travail import (
+    valeur_detenue_US, quantite_detenue, paire_detenue, vente_apres_pct,
+    prix_cible_vente, date_achat, prix_achat, journal_trades,
+    nb_achats, nb_ventes, FRAIS_KRAKEN, rendement_US,
+    cout_achat_US, jours, date_analysee, ouverture,
+    compteur_nb_jours_analyses, prochain_palier_prix, prix_moyen_pondere, nb_paliers_effectues,
+    fin_pause_achat, nb_stop_loss, pertes_stop_loss, max_drawdown, 
+    valeur_max_cumulee, depenses_brutes_US, max_cout_achat_US, max_quantite_detenue,
+    couts_trades_total, capital_disponible, capital_initial
+)
 
 # --- Lecture des ticks ---
 with open(fichier) as historique:
@@ -72,6 +44,7 @@ with open(fichier) as historique:
                 if (not paire_detenue) and (fin_pause_achat is None or date_analysee >= fin_pause_achat) and (somme_rendements_pct <= signal_achat_initial_pct):
                     quantite_detenue = montant_achat / ouverture
                     cout_achat_US = montant_achat * (1 + FRAIS_KRAKEN/100)
+                    capital_disponible -= cout_achat_US
                     depenses_brutes_US += cout_achat_US
                     max_cout_achat_US = max(max_cout_achat_US, cout_achat_US)
                     max_quantite_detenue = max(max_quantite_detenue, quantite_detenue)
@@ -103,6 +76,7 @@ with open(fichier) as historique:
         # 🔹 Vérifie si le prix atteint le prix cible de vente
         if paire_detenue and prix_cible_vente is not None and prix >= prix_cible_vente:
             produit_vente_US = quantite_detenue * prix * (1 - FRAIS_KRAKEN/100)  # net après frais
+            capital_disponible += produit_vente_US
             gain_US = produit_vente_US - cout_achat_US
             
             rendement_US += gain_US
@@ -122,8 +96,8 @@ with open(fichier) as historique:
                 "prix_vente": prix,
                 "quantite": quantite_detenue,
                 "gain_us": gain_US,
-                "cout_us": cout_trade,
-                "roi_pct": roi_trade_pct
+                "cout_achat_us": cout_trade,
+                "roi_trade_pct": roi_trade_pct,
             })
 
             print(f"🔴 VENTE déclenchée à {prix:.6f} — vendu net: {produit_vente_US:.2f}$ — gain net cycle: {gain_US:.2f}$ — cumul: {rendement_US:.2f}$ — {date_analysee}")
@@ -140,20 +114,24 @@ with open(fichier) as historique:
             nb_paliers_effectues = 0
             
         if paire_detenue and (prochain_palier_prix is not None) and (prix <= prochain_palier_prix):
-    
+
             # 🔹 Stop Loss par paliers : si on s'apprête à dépasser la limite -> liquidation immédiate
             if nb_paliers_effectues >= max_paliers:
                 produit_vente_US = quantite_detenue * prix * (1 - FRAIS_KRAKEN/100)
                 gain_US = produit_vente_US - cout_achat_US
-                
+
+                # 💵 remettre le produit de la vente dans le cash
+                capital_disponible += produit_vente_US
+
                 rendement_US += gain_US
                 valeur_max_cumulee = max(valeur_max_cumulee, rendement_US)
                 drawdown_actuel = valeur_max_cumulee - rendement_US
                 max_drawdown = max(max_drawdown, drawdown_actuel)
+
                 cout_trade = cout_achat_US
                 couts_trades_total += cout_trade
                 roi_trade_pct = (gain_US / cout_trade * 100) if cout_trade > 0 else 0.0
-                                
+
                 nb_ventes += 1
                 journal_trades.append({
                     "date_achat": date_achat,
@@ -162,16 +140,17 @@ with open(fichier) as historique:
                     "prix_vente": prix,
                     "quantite": quantite_detenue,
                     "gain_us": gain_US,
-                    "cout_us": cout_trade,
-                    "roi_pct": roi_trade_pct
+                    "cout_achat_us": cout_trade,         # <- clé harmonisée
+                    "roi_trade_pct": roi_trade_pct,      # <- clé harmonisée
+                    "type": "stop_loss"
                 })
                 print(f"⛔ Stop Loss (max paliers atteint) — VENTE à {prix:.6f} — gain net: {gain_US:.2f}$ — cumul: {rendement_US:.2f}$ — {date_analysee}")
-                
+
                 nb_stop_loss += 1
                 if gain_US < 0:
                     pertes_stop_loss += abs(gain_US)
-                    
-                # reset position
+
+                # 🔄 reset position (minimal)
                 valeur_detenue_US = 0.0
                 quantite_detenue = 0.0
                 paire_detenue = False
@@ -181,8 +160,7 @@ with open(fichier) as historique:
                 prix_achat = None
                 prochain_palier_prix = None
                 nb_paliers_effectues = 0
-                fin_pause_achat = date_analysee + timedelta(days=pause_apres_stop_jours)
-                continue  # ✅ on sort du tick courant, aucun DCA derrière
+
 
             else:
                 # 🔸 DCA (1 seul achat de palier sur ce tick)
@@ -190,6 +168,7 @@ with open(fichier) as historique:
                 quantite_detenue += q
                 valeur_detenue_US += montant_achat
                 cout_achat_US += montant_achat * (1 + FRAIS_KRAKEN/100)
+                capital_disponible -= montant_achat * (1 + FRAIS_KRAKEN/100)
                 depenses_brutes_US += (montant_achat * (1 + FRAIS_KRAKEN/100))
                 max_cout_achat_US = max(max_cout_achat_US, cout_achat_US)
                 max_quantite_detenue = max(max_quantite_detenue, quantite_detenue)
@@ -216,22 +195,28 @@ taux_reussite = (wins / nb_trades * 100) if nb_trades else 0.0
 gain_total = rendement_US
 gain_moyen = (gain_total / nb_trades) if nb_trades else 0.0
 roi_sur_depenses = (gain_total / depenses_brutes_US * 100) if depenses_brutes_US > 0 else 0.0
-roi_sur_capital_max = (gain_total / max_cout_achat_US * 100) if max_cout_achat_US > 0 else 0.0
-roi_global_pct = (gain_total / couts_trades_total * 100) if couts_trades_total > 0 else 0.0
+capital_initial = (max_paliers + 1) * montant_achat
+capital_final = capital_disponible + (quantite_detenue * fermeture * (1 - FRAIS_KRAKEN/100) if paire_detenue else 0.0)
+roi_global_portefeuille = ((capital_final - capital_initial) / capital_initial * 100) if capital_initial > 0 else 0.0
+rois = [(t["gain_us"] / ((t.get("cout_achat_us") or t.get("cout_us") or 0.0))) * 100
+        for t in journal_trades if (t.get("cout_achat_us") or t.get("cout_us") or 0.0) > 0]
+roi_moyen_par_trade_pct = (sum(rois) / len(rois)) if rois else 0.0
 
 print(f"Transactions (achats): {nb_achats}")
 print(f"Transactions (ventes): {nb_ventes}")
 print(f"Trades clôturés     : {nb_trades}")
 print(f"Taux de réussite    : {taux_reussite:.2f}%")
-print(f"Gain total (US$)    : {gain_total:.2f}$")
-print(f"Gain moyen / trade  : {gain_moyen:.2f}$")
 print(f"Max Drawdown (US$)  : {max_drawdown:.2f}$")
 print(f"Stop Loss déclenchés: {nb_stop_loss}")
 print(f"Pertes via StopLoss : {pertes_stop_loss:.2f}$")
 print(f"Capital max immobilisé: {max_cout_achat_US:.2f}$")
 print(f"Taille max position   : {max_quantite_detenue:.6f} unités")
-print(f"ROI sur capital max   : {roi_sur_capital_max:.2f}%")
-print(f"ROI global (sur coût) : {roi_global_pct:.2f}%")
+print(f"Capital initial         : {capital_initial:.2f}$")
+print(f"Capital final           : {capital_final:.2f}$")
+print(f"Gain total (US$)    : {gain_total:.2f}$")
+print(f"Gain moyen / trade  : {gain_moyen:.2f}$")
+print(f"ROI global portefeuille : {roi_global_portefeuille:.2f}%")
+print(f"ROI moyen par trade     : {roi_moyen_par_trade_pct:.2f}%")
 print("="*50)
 
 # (facultatif) petit tableau des trades
